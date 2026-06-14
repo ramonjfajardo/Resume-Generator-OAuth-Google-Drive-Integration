@@ -3,6 +3,7 @@ import { useRouter } from "next/router";
 import Head from "next/head";
 import Link from "next/link";
 import { profileColors as colors } from "@/lib/theme-colors";
+import GoogleSignInBar from "@/components/profile/GoogleSignInBar";
 
 export default function Home() {
   const router = useRouter();
@@ -33,6 +34,7 @@ export default function Home() {
         }}
       >
         <div style={{ maxWidth: "800px", margin: "0 auto", padding: "32px 20px" }}>
+          <GoogleSignInBar colors={colors} />
           <div
             style={{
               width: "100%",

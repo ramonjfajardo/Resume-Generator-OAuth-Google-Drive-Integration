@@ -1,5 +1,6 @@
 import { Readable } from "stream";
 import { google } from "googleapis";
+import { isPerUserDriveAuthEnabled } from "@/lib/auth-options";
 import {
   getOAuthPublishingMode,
   getOAuthRenewalInfo,
@@ -8,12 +9,19 @@ import {
   TESTING_REFRESH_TOKEN_LIFETIME_DAYS,
 } from "@/lib/google-oauth-store";
 
-/** Full Drive access — upload PDFs to a My Drive folder you own. */
+/** Full Drive access — upload PDFs to a shared My Drive folder. */
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 
-const CONNECT_HINT =
+const LEGACY_CONNECT_HINT =
   "Connect personal Gmail: set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET, " +
   "then open /api/google-drive/auth once (token is saved to data/.google-oauth-token.json).";
+
+const PER_USER_CONNECT_HINT =
+  "Sign in with Google to connect your account and upload PDFs to the shared Drive folder.";
+
+function getConnectHint() {
+  return isPerUserDriveAuthEnabled() ? PER_USER_CONNECT_HINT : LEGACY_CONNECT_HINT;
+}
 
 function getRedirectUri() {
   return (
@@ -37,8 +45,10 @@ export function hasOAuthClientCredentials() {
   );
 }
 
-export function isOAuthConnected() {
-  return Boolean(hasOAuthClientCredentials() && resolveOAuthRefreshToken()?.refreshToken);
+export async function isOAuthConnected({ userId } = {}) {
+  if (!hasOAuthClientCredentials()) return false;
+  const resolved = await resolveOAuthRefreshToken({ userId });
+  return Boolean(resolved?.refreshToken);
 }
 
 function isServiceAccountConfigured() {
@@ -48,33 +58,34 @@ function isServiceAccountConfigured() {
 }
 
 /** @returns {'oauth' | 'oauth_pending' | 'service_account' | 'none'} */
-export function getGoogleDriveAuthMode() {
-  if (isOAuthConnected()) return "oauth";
+export async function getGoogleDriveAuthMode({ userId } = {}) {
+  if (await isOAuthConnected({ userId })) return "oauth";
   if (hasOAuthClientCredentials()) return "oauth_pending";
   if (isServiceAccountConfigured()) return "service_account";
   return "none";
 }
 
 /** True when uploads to personal My Drive (or Shared Drive via service account) can run. */
-export function isGoogleDriveConfigured() {
+export async function isGoogleDriveConfigured({ userId } = {}) {
   const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
   if (!folderId) return false;
-  const mode = getGoogleDriveAuthMode();
+  const mode = await getGoogleDriveAuthMode({ userId });
   return mode === "oauth" || mode === "service_account";
 }
 
 /** Try to exchange the refresh token for an access token (catches invalid_grant). */
-export async function verifyOAuthRefreshToken() {
-  if (!isOAuthConnected()) {
+export async function verifyOAuthRefreshToken({ userId } = {}) {
+  if (!(await isOAuthConnected({ userId }))) {
     return {
       ok: false,
-      error:
-        "No refresh token. Open /api/google-drive/auth (saves to data/.google-oauth-token.json) " +
-        "or set GOOGLE_OAUTH_REFRESH_TOKEN in .env.",
+      error: isPerUserDriveAuthEnabled()
+        ? "Not signed in with Google, or Drive access was not granted. Sign in again."
+        : "No refresh token. Open /api/google-drive/auth (saves to data/.google-oauth-token.json) " +
+            "or set GOOGLE_OAUTH_REFRESH_TOKEN in .env.",
     };
   }
   try {
-    const auth = getOAuth2Client();
+    const auth = await getOAuth2Client({ userId });
     await auth.getAccessToken();
     return { ok: true };
   } catch (err) {
@@ -82,23 +93,28 @@ export async function verifyOAuthRefreshToken() {
   }
 }
 
-export async function getGoogleDriveStatus() {
+export async function getGoogleDriveStatus({ userId, signedIn = null, userEmail = null } = {}) {
   const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() || null;
-  const mode = getGoogleDriveAuthMode();
-  const resolved = resolveOAuthRefreshToken();
+  const mode = await getGoogleDriveAuthMode({ userId });
+  const resolved = await resolveOAuthRefreshToken({ userId });
   let oauthToken = null;
   if (mode === "oauth") {
-    oauthToken = await verifyOAuthRefreshToken();
+    oauthToken = await verifyOAuthRefreshToken({ userId });
   }
   const oauthTokenValid = oauthToken?.ok === true;
   const oauthTokenError = oauthToken?.ok === false ? oauthToken.error : null;
   const renewal = getOAuthRenewalInfo(resolved?.obtainedAt ?? null);
+  const perUser = isPerUserDriveAuthEnabled();
+  const connectUrl = perUser ? "/api/auth/signin/google" : "/api/google-drive/auth";
+
   return {
     folderId,
     mode,
+    perUserAuth: perUser,
+    signedIn: signedIn ?? Boolean(userId),
+    userEmail: userEmail ?? resolved?.email ?? null,
     ready: Boolean(
-      folderId &&
-        (mode === "service_account" || (mode === "oauth" && oauthTokenValid))
+      folderId && (mode === "service_account" || (mode === "oauth" && oauthTokenValid))
     ),
     oauthTokenValid: mode === "oauth" ? oauthTokenValid : null,
     oauthTokenError,
@@ -110,24 +126,25 @@ export async function getGoogleDriveStatus() {
     oauthPublishingMode: getOAuthPublishingMode(),
     testingRefreshTokenLifetimeDays: isOAuthTestingMode() ? TESTING_REFRESH_TOKEN_LIFETIME_DAYS : null,
     testingRenewalNote: renewal.testingRenewalNote,
-    connectUrl: "/api/google-drive/auth",
+    connectUrl,
     usesPersonalGmail: mode === "oauth" || mode === "oauth_pending",
     dailyFolder: getDailyFolderName(),
     dailyFolderPattern: "Profile name / YYYY-MM-DD / resume.pdf",
     refreshTokenExpiryHint:
       mode === "oauth" && oauthTokenValid === false && oauthTokenError
         ? isOAuthTestingMode()
-          ? `Testing OAuth: refresh tokens expire after ${TESTING_REFRESH_TOKEN_LIFETIME_DAYS} days. Re-connect at /api/google-drive/auth.`
-          : "Refresh token invalid or revoked. Re-connect at /api/google-drive/auth (Production OAuth keeps long-lived tokens)."
+          ? `Testing OAuth: refresh tokens expire after ${TESTING_REFRESH_TOKEN_LIFETIME_DAYS} days. Sign in with Google again.`
+          : "Refresh token invalid or revoked. Sign in with Google again."
         : renewal.needsRenewalSoon && oauthTokenValid
           ? renewal.testingRenewalNote
           : null,
   };
 }
 
-export function getOAuth2Client() {
+export async function getOAuth2Client({ userId } = {}) {
   const client = createOAuth2Client();
-  const refreshToken = resolveOAuthRefreshToken()?.refreshToken;
+  const resolved = await resolveOAuthRefreshToken({ userId });
+  const refreshToken = resolved?.refreshToken;
   if (refreshToken) {
     client.setCredentials({ refresh_token: refreshToken });
   }
@@ -138,11 +155,11 @@ function getPrivateKey() {
   return process.env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, "\n");
 }
 
-async function getDriveClient() {
-  const mode = getGoogleDriveAuthMode();
+async function getDriveClient({ userId } = {}) {
+  const mode = await getGoogleDriveAuthMode({ userId });
 
   if (mode === "oauth") {
-    const auth = getOAuth2Client();
+    const auth = await getOAuth2Client({ userId });
     await auth.getAccessToken();
     return google.drive({ version: "v3", auth });
   }
@@ -157,10 +174,10 @@ async function getDriveClient() {
   }
 
   if (mode === "oauth_pending") {
-    throw new Error(`Google Drive not connected yet. ${CONNECT_HINT}`);
+    throw new Error(`Google Drive not connected yet. ${getConnectHint()}`);
   }
 
-  throw new Error(`Google Drive is not configured. ${CONNECT_HINT}`);
+  throw new Error(`Google Drive is not configured. ${getConnectHint()}`);
 }
 
 function formatDriveError(err) {
@@ -168,11 +185,16 @@ function formatDriveError(err) {
   if (/storage quota|shared drives|shared drive/i.test(message)) {
     return (
       `${message} Personal Gmail cannot use a service account on My Drive. ` +
-      `Remove GOOGLE_CLIENT_EMAIL / GOOGLE_PRIVATE_KEY and use OAuth instead. ${CONNECT_HINT}`
+      `Remove GOOGLE_CLIENT_EMAIL / GOOGLE_PRIVATE_KEY and use OAuth instead. ${getConnectHint()}`
     );
   }
   if (/invalid_grant|token has been expired|revoked/i.test(message)) {
-    return `${message} Re-connect at /api/google-drive/auth${isOAuthTestingMode() ? " (or publish OAuth app to Production)." : "."}`;
+    return `${message} ${isPerUserDriveAuthEnabled() ? "Sign in with Google again." : "Re-connect at /api/google-drive/auth."}${isOAuthTestingMode() ? " (or publish OAuth app to Production.)" : ""}`;
+  }
+  if (/403|insufficient|permission|forbidden/i.test(message)) {
+    return (
+      `${message} Make sure the shared folder owner granted you Editor access to GOOGLE_DRIVE_FOLDER_ID.`
+    );
   }
   return message;
 }
@@ -190,7 +212,7 @@ async function assertSharedDriveFolder(drive, folderId) {
 
   if (!data.driveId) {
     throw new Error(
-      `That folder is in My Drive. Use OAuth (personal Gmail), not a service account. ${CONNECT_HINT}`
+      `That folder is in My Drive. Use OAuth (personal Gmail), not a service account. ${getConnectHint()}`
     );
   }
 }
@@ -273,15 +295,15 @@ async function getOrCreateSubfolder(drive, parentFolderId, folderName, driveOpts
  * Upload a PDF to GOOGLE_DRIVE_FOLDER_ID / {profileName} / {YYYY-MM-DD} / fileName.
  * @param {Buffer} pdfBuffer
  * @param {string} fileName
- * @param {{ profileName?: string }} [options]
+ * @param {{ profileName?: string, userId?: string }} [options]
  */
-export async function uploadPdfToGoogleDrive(pdfBuffer, fileName, { profileName } = {}) {
+export async function uploadPdfToGoogleDrive(pdfBuffer, fileName, { profileName, userId } = {}) {
   if (!process.env.GOOGLE_DRIVE_FOLDER_ID?.trim()) {
-    throw new Error("Set GOOGLE_DRIVE_FOLDER_ID to a folder in your My Drive.");
+    throw new Error("Set GOOGLE_DRIVE_FOLDER_ID to the shared folder in Google Drive.");
   }
 
-  const mode = getGoogleDriveAuthMode();
-  const drive = await getDriveClient();
+  const mode = await getGoogleDriveAuthMode({ userId });
+  const drive = await getDriveClient({ userId });
   const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID.trim();
   const body = Buffer.isBuffer(pdfBuffer) ? pdfBuffer : Buffer.from(pdfBuffer);
   const useOAuth = mode === "oauth";

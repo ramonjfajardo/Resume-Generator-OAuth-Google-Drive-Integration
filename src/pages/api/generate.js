@@ -27,6 +27,7 @@ import {
   heavyApiDisabledMessage,
   isAiGenerateEnabled,
 } from "@/lib/runtime-limits";
+import { getAuthSession } from "@/lib/auth";
 
 const RESUME_MAX_TOKENS_OPENAI = 16384;
 const RESUME_MAX_TOKENS_CLAUDE = 8192;
@@ -152,8 +153,10 @@ ${fragment}`;
     );
     const pdfBuffer = await renderPdfBuffer(TemplateComponent, templateData, AI_PDF_RENDER_TIMEOUT_MS);
     const fileName = pdfAttachmentFilename(resumeName, companyName, roleName);
+    const session = await getAuthSession(req, res);
     await sendPdfResponseWithDrive(res, pdfBuffer, fileName, {
       profileName: profileData.name || resumeName,
+      userId: session?.user?.id ?? null,
     });
   } catch (err) {
     console.error("PDF generation error:", err);

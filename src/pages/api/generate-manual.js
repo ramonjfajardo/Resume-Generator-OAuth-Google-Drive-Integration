@@ -17,6 +17,7 @@ import {
 } from "@/lib/pdf-render";
 import { getResumePath } from "@/lib/paths";
 import { heavyApiDisabledMessage, isManualPdfEnabled } from "@/lib/runtime-limits";
+import { getAuthSession } from "@/lib/auth";
 
 /**
  * POST: { profile: slug, chatgptResponse: string, companyName?: string, roleName?: string }
@@ -82,8 +83,10 @@ export default async function handler(req, res) {
     const pdfBuffer = await renderPdfBuffer(TemplateComponent, templateData, MANUAL_PDF_RENDER_TIMEOUT_MS);
     console.log(`[generate-manual] PDF ready (${pdfBuffer.length} bytes)`);
     const fileName = pdfAttachmentFilename(resumeName, companyName, roleName);
+    const session = await getAuthSession(req, res);
     await sendPdfResponseWithDrive(res, pdfBuffer, fileName, {
       profileName: profileData.name || resumeName,
+      userId: session?.user?.id ?? null,
     });
   } catch (err) {
     console.error("Manual PDF generation error:", err);

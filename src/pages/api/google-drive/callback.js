@@ -1,4 +1,5 @@
 import { createOAuth2Client } from "@/lib/google-drive";
+import { isPerUserDriveAuthEnabled } from "@/lib/auth-options";
 import {
   isOAuthTestingMode,
   writeStoredOAuthToken,
@@ -6,11 +7,15 @@ import {
 } from "@/lib/google-oauth-store";
 
 /**
- * GET — OAuth callback after signing in with personal Gmail.
+ * GET — OAuth callback after signing in with personal Gmail (legacy single-user mode).
  */
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).send("Method not allowed");
+  }
+
+  if (isPerUserDriveAuthEnabled()) {
+    return res.redirect("/api/auth/signin/google");
   }
 
   const code = req.query.code;

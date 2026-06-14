@@ -4,6 +4,7 @@ import { useGenerationTimer } from "@/hooks/useGenerationTimer";
 import { profileColors as colors } from "@/lib/theme-colors";
 import ProfileModeSwitch from "@/components/profile/ProfileModeSwitch";
 import GoogleDriveConnect from "@/components/profile/GoogleDriveConnect";
+import GoogleSignInBar from "@/components/profile/GoogleSignInBar";
 import GenerationFooter from "@/components/profile/GenerationFooter";
 import FilenameFields from "@/components/profile/FilenameFields";
 import { getProfileFormStyles } from "@/components/profile/profile-form-styles";
@@ -145,6 +146,7 @@ export default function ProfileGeneratorView({
       }}
     >
       <div style={{ maxWidth: "800px", margin: "0 auto" }}>
+        <GoogleSignInBar colors={colors} />
         <div style={{ ...cardStyle, marginBottom: "12px", boxShadow: "0 2px 4px rgba(0, 0, 0, 0.2)" }}>
           <div
             style={{

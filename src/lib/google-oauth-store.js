@@ -1,5 +1,7 @@
 import fs from "fs";
 import path from "path";
+import { isPerUserDriveAuthEnabled } from "@/lib/auth-options";
+import { prisma } from "@/lib/prisma";
 
 /** Only when GOOGLE_OAUTH_TESTING_MODE=true (Google Cloud consent screen in Testing). */
 export const TESTING_REFRESH_TOKEN_LIFETIME_DAYS = 7;
@@ -46,8 +48,8 @@ export function writeStoredOAuthToken(refreshToken) {
   return payload;
 }
 
-/** File store first (tracks issue date), then .env fallback. */
-export function resolveOAuthRefreshToken() {
+/** Legacy global token: local file first, then .env fallback. */
+export function resolveLegacyOAuthRefreshToken() {
   const stored = readStoredOAuthToken();
   if (stored?.refreshToken) return stored;
 
@@ -56,6 +58,38 @@ export function resolveOAuthRefreshToken() {
     return { refreshToken: fromEnv, obtainedAt: null, source: "env" };
   }
   return null;
+}
+
+
+export async function resolveOAuthRefreshTokenForUser(userId) {
+  if (!userId) return null;
+
+  const account = await prisma.account.findFirst({
+    where: { userId, provider: "google" },
+    select: {
+      refresh_token: true,
+      user: { select: { refreshTokenObtainedAt: true, email: true } },
+    },
+  });
+
+  const refreshToken = account?.refresh_token?.trim();
+  if (!refreshToken) return null;
+
+  return {
+    refreshToken,
+    obtainedAt: account.user.refreshTokenObtainedAt?.toISOString() ?? null,
+    source: "database",
+    email: account.user.email ?? null,
+  };
+}
+
+/** Per-user DB token when enabled; otherwise legacy global token. */
+export async function resolveOAuthRefreshToken({ userId } = {}) {
+  if (isPerUserDriveAuthEnabled()) {
+    if (!userId) return null;
+    return resolveOAuthRefreshTokenForUser(userId);
+  }
+  return resolveLegacyOAuthRefreshToken();
 }
 
 export function getOAuthRenewalInfo(obtainedAt) {
@@ -67,7 +101,7 @@ export function getOAuthRenewalInfo(obtainedAt) {
       daysUntilTestingExpiry: null,
       needsRenewalSoon: false,
       testingRenewalNote: testingMode
-        ? "Testing-mode OAuth: refresh tokens expire after 7 days. Re-connect at /api/google-drive/auth every ~5 days."
+        ? "Testing-mode OAuth: refresh tokens expire after 7 days. Sign in with Google again every ~5 days."
         : null,
     };
   }
@@ -89,7 +123,7 @@ export function getOAuthRenewalInfo(obtainedAt) {
     needsRenewalSoon,
     testingRenewalNote:
       needsRenewalSoon
-        ? `Refresh token is ${ageDays} day(s) old. Re-connect at /api/google-drive/auth before day ${TESTING_REFRESH_TOKEN_LIFETIME_DAYS} (Testing OAuth).`
+        ? `Refresh token is ${ageDays} day(s) old. Sign in with Google again before day ${TESTING_REFRESH_TOKEN_LIFETIME_DAYS} (Testing OAuth).`
         : null,
   };
 }

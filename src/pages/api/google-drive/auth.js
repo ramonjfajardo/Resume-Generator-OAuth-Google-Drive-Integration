@@ -1,13 +1,19 @@
+import { isPerUserDriveAuthEnabled } from "@/lib/auth-options";
 import { createOAuth2Client, hasOAuthClientCredentials } from "@/lib/google-drive";
 
 const SCOPES = ["https://www.googleapis.com/auth/drive"];
 
 /**
- * GET — sign in with personal Gmail and get a refresh token for My Drive uploads.
+ * GET — legacy global Drive connect, or redirect to NextAuth when per-user auth is enabled.
  */
 export default function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).send("Method not allowed");
+  }
+
+  if (isPerUserDriveAuthEnabled()) {
+    const callbackUrl = typeof req.query.callbackUrl === "string" ? req.query.callbackUrl : "/";
+    return res.redirect(`/api/auth/signin/google?callbackUrl=${encodeURIComponent(callbackUrl)}`);
   }
 
   if (!hasOAuthClientCredentials()) {

@@ -1,5 +1,6 @@
 import React from "react";
 import { renderToBuffer } from "@react-pdf/renderer";
+import { isPerUserDriveAuthEnabled } from "@/lib/auth-options";
 import {
   getGoogleDriveAuthMode,
   isGoogleDriveConfigured,
@@ -54,7 +55,7 @@ export function sendPdfResponse(res, pdfBuffer, fileName, { driveUrl = null, dri
 }
 
 /** Render PDF to client and upload a copy to Google Drive when configured. */
-export async function sendPdfResponseWithDrive(res, pdfBuffer, fileName, { profileName } = {}) {
+export async function sendPdfResponseWithDrive(res, pdfBuffer, fileName, { profileName, userId } = {}) {
   let driveUrl = null;
   let driveError = null;
 
@@ -63,13 +64,16 @@ export async function sendPdfResponseWithDrive(res, pdfBuffer, fileName, { profi
     return;
   }
 
-  const driveMode = getGoogleDriveAuthMode();
-  if (driveMode === "oauth_pending" && process.env.GOOGLE_DRIVE_FOLDER_ID?.trim()) {
-    driveError =
-      "Google Drive not connected. Open /api/google-drive/auth in your browser, sign in with Gmail, and add GOOGLE_OAUTH_REFRESH_TOKEN to .env.";
-  } else if (isGoogleDriveConfigured()) {
+  const driveMode = await getGoogleDriveAuthMode({ userId });
+  if (isPerUserDriveAuthEnabled() && !userId) {
+    driveError = "Sign in with Google to upload PDFs to the shared Drive folder.";
+  } else if (driveMode === "oauth_pending" && process.env.GOOGLE_DRIVE_FOLDER_ID?.trim()) {
+    driveError = isPerUserDriveAuthEnabled()
+      ? "Sign in with Google and grant Drive access to upload PDFs."
+      : "Google Drive not connected. Open /api/google-drive/auth in your browser, sign in with Gmail, and add GOOGLE_OAUTH_REFRESH_TOKEN to .env.";
+  } else if (await isGoogleDriveConfigured({ userId })) {
     try {
-      const uploaded = await uploadPdfToGoogleDrive(pdfBuffer, fileName, { profileName });
+      const uploaded = await uploadPdfToGoogleDrive(pdfBuffer, fileName, { profileName, userId });
       driveUrl = uploaded.url;
       console.log(
         `[google-drive] uploaded ${uploaded.drivePath ? `${uploaded.drivePath}/` : ""}${fileName} -> ${driveUrl}`
